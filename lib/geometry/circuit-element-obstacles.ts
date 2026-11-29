@@ -7,6 +7,7 @@ import type {
   PcbSmtPad,
   Point,
 } from "circuit-json"
+import { cutoutToObstacles } from "./cutout-to-obstacles"
 
 interface CircleObstacle {
   kind: "circle"
@@ -27,7 +28,7 @@ interface PolygonObstacle {
   points: Point[]
 }
 
-type StitchingObstacle = CircleObstacle | RectObstacle | PolygonObstacle
+export type StitchingObstacle = CircleObstacle | RectObstacle | PolygonObstacle
 
 const layerMatches = (layer: LayerRef, layers: readonly [LayerRef, LayerRef]) =>
   layers.some((candidateLayer) => String(candidateLayer) === String(layer))
@@ -225,16 +226,15 @@ export const getStitchingObstacles = (
       const obstacle = componentToObstacle(element)
       return obstacle ? [obstacle] : []
     }
-    if (element.type === "pcb_smtpad" && layerMatches(element.layer, layers)) {
+    if (element.type === "pcb_smtpad" && layerMatches(element.layer, layers))
       return [smtPadToObstacle(element)]
-    }
     if (
       element.type === "pcb_plated_hole" &&
       element.layers.some((layer) => layerMatches(layer, layers))
-    ) {
+    )
       return [platedHoleToObstacle(element)]
-    }
     if (element.type === "pcb_hole") return [holeToObstacle(element)]
+    if (element.type === "pcb_cutout") return cutoutToObstacles(element)
     return []
   })
 
