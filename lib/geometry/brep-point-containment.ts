@@ -1,6 +1,59 @@
-import type { BRepShape, Point } from "circuit-json"
+import type { BRepShape, Point, Ring } from "circuit-json"
 
 const POINT_EPSILON = 1e-8
+const BULGE_EPSILON = 1e-12
+const MAX_ARC_STEP_RADIANS = Math.PI / 60
+
+const flattenedRingCache = new WeakMap<Ring, Point[]>()
+
+const flattenRing = (ring: Ring): Point[] => {
+  const cached = flattenedRingCache.get(ring)
+  if (cached) return cached
+
+  const hasBulge = ring.vertices.some(
+    (vertex) =>
+      typeof vertex.bulge === "number" &&
+      Number.isFinite(vertex.bulge) &&
+      Math.abs(vertex.bulge) >= BULGE_EPSILON,
+  )
+  if (!hasBulge) {
+    flattenedRingCache.set(ring, ring.vertices)
+    return ring.vertices
+  }
+
+  const outline: Point[] = []
+  for (let vertexIndex = 0; vertexIndex < ring.vertices.length; vertexIndex++) {
+    const start = ring.vertices[vertexIndex]!
+    const end = ring.vertices[(vertexIndex + 1) % ring.vertices.length]!
+    outline.push({ x: start.x, y: start.y })
+
+    const bulge = start.bulge ?? 0
+    if (!Number.isFinite(bulge) || Math.abs(bulge) < BULGE_EPSILON) continue
+    const dx = end.x - start.x
+    const dy = end.y - start.y
+    if (Math.hypot(dx, dy) < POINT_EPSILON) continue
+
+    const factor = (1 - bulge * bulge) / (4 * bulge)
+    const center = {
+      x: (start.x + end.x) / 2 - dy * factor,
+      y: (start.y + end.y) / 2 + dx * factor,
+    }
+    const sweep = 4 * Math.atan(bulge)
+    const radius = Math.hypot(start.x - center.x, start.y - center.y)
+    const startAngle = Math.atan2(start.y - center.y, start.x - center.x)
+    const steps = Math.max(2, Math.ceil(Math.abs(sweep) / MAX_ARC_STEP_RADIANS))
+    for (let arcIndex = 1; arcIndex < steps; arcIndex++) {
+      const angle = startAngle + (sweep * arcIndex) / steps
+      outline.push({
+        x: center.x + radius * Math.cos(angle),
+        y: center.y + radius * Math.sin(angle),
+      })
+    }
+  }
+
+  flattenedRingCache.set(ring, outline)
+  return outline
+}
 
 const isPointOnSegment = (point: Point, start: Point, end: Point) => {
   const cross =
@@ -17,18 +70,16 @@ const isPointOnSegment = (point: Point, start: Point, end: Point) => {
   return dot <= squaredLength + POINT_EPSILON
 }
 
-const isPointInRing = (
-  point: Point,
-  ring: { vertices: Array<{ x: number; y: number }> },
-) => {
+const isPointInRing = (point: Point, ring: Ring) => {
+  const vertices = flattenRing(ring)
   let isInside = false
   for (
-    let currentIndex = 0, previousIndex = ring.vertices.length - 1;
-    currentIndex < ring.vertices.length;
+    let currentIndex = 0, previousIndex = vertices.length - 1;
+    currentIndex < vertices.length;
     previousIndex = currentIndex++
   ) {
-    const current = ring.vertices[currentIndex]!
-    const previous = ring.vertices[previousIndex]!
+    const current = vertices[currentIndex]!
+    const previous = vertices[previousIndex]!
     if (isPointOnSegment(point, previous, current)) return true
 
     const crossesRay =
@@ -50,7 +101,7 @@ const isPointInShapeUnion = (point: Point, shapes: BRepShape[]) =>
   shapes.some((shape) => isPointInShape(point, shape))
 
 export const getShapeUnionBounds = (shapes: BRepShape[]) => {
-  const vertices = shapes.flatMap((shape) => shape.outer_ring.vertices)
+  const vertices = shapes.flatMap((shape) => flattenRing(shape.outer_ring))
   if (vertices.length === 0) return undefined
 
   return {
