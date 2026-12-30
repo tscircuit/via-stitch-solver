@@ -248,19 +248,32 @@ export const getStitchingObstacles = (
         ? traceNets.get(element.source_trace_id)
         : undefined
       const segments: TraceObstacle[] = []
-      for (const [index, point] of element.route.entries()) {
-        if (point.route_type !== "wire" || !layerMatches(point.layer, layers))
+      for (let i = 1; i < element.route.length; i++) {
+        const start = element.route[i - 1]!
+        const end = element.route[i]!
+        if (
+          start.route_type === "through_pad" ||
+          end.route_type === "through_pad"
+        )
           continue
-        const previous = element.route[index - 1]
-        if (previous?.route_type === "wire" && previous.layer === point.layer) {
-          segments.push({
-            kind: "trace",
-            sourceNetId,
-            start: previous,
-            end: point,
-            halfWidth: Math.max(previous.width, point.width) / 2,
-          })
-        }
+
+        // A trace enters a via on from_layer and leaves on to_layer.
+        // A via has no wire width, so use the adjoining wire's width.
+        const layer = start.route_type === "via" ? start.to_layer : start.layer
+        const endLayer = end.route_type === "via" ? end.from_layer : end.layer
+        if (layer !== endLayer || !layerMatches(layer, layers)) continue
+        const width = Math.max(
+          start.route_type === "wire" ? start.width : 0,
+          end.route_type === "wire" ? end.width : 0,
+        )
+        if (width === 0) continue
+        segments.push({
+          kind: "trace",
+          sourceNetId,
+          start,
+          end,
+          halfWidth: width / 2,
+        })
       }
       return segments
     }
