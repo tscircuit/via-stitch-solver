@@ -40,10 +40,48 @@ test("inner1 view of the half-width power plane and GND stitches", async () => {
   await expect(svg).toMatchSvgSnapshot(import.meta.path)
 })
 
-test.failing("through stitches clear V3V3 on inner1 and span all four layers", async () => {
+test("through stitches clear V3V3 on inner1 and span all four layers", async () => {
   const { vias } = await stitchBoard()
   for (const via of vias) {
     expect(via.x - via.outer_diameter / 2).toBeGreaterThanOrEqual(0.2)
     expect(via.layers).toEqual(["top", "inner1", "inner2", "bottom"])
+  }
+})
+
+test("a selected inner pair still clears a trace on inner4 of a six-layer board", async () => {
+  const { circuitJson } = await stitchBoard()
+  for (const element of circuitJson) {
+    if (element.type === "pcb_board") element.num_layers = 6
+    if (element.type === "pcb_copper_pour" && element.layer === "top") {
+      element.layer = "inner2"
+    }
+  }
+  circuitJson.push({
+    type: "pcb_trace",
+    pcb_trace_id: "sense",
+    source_trace_id: "sense",
+    route: [
+      { route_type: "wire", layer: "inner4", x: 2, y: -3, width: 0.2 },
+      { route_type: "wire", layer: "inner4", x: 2, y: 3, width: 0.2 },
+    ],
+  })
+  const solver = new ViaStitchSolver({
+    circuitJson,
+    options: { layers: ["inner2", "bottom"] },
+  })
+  solver.solve()
+  const { pcbVias } = solver.getOutput()
+  expect(pcbVias.length).toBeGreaterThan(0)
+  for (const via of pcbVias) {
+    expect(via.layers).toEqual([
+      "top",
+      "inner1",
+      "inner2",
+      "inner3",
+      "inner4",
+      "bottom",
+    ])
+    expect(Math.abs(via.x - 2)).toBeGreaterThanOrEqual(0.6)
+    expect(via.x).toBeGreaterThan(0)
   }
 })

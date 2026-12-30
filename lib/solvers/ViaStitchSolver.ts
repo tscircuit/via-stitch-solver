@@ -1,6 +1,6 @@
 import { BaseSolver } from "@tscircuit/solver-utils"
 import type {
-  BRepShape,
+  LayerRef,
   PcbCopperPourBRep,
   PcbTrace,
   PcbVia,
@@ -9,6 +9,7 @@ import type {
 } from "circuit-json"
 import {
   getShapeUnionBounds,
+  intersectsCopper,
   isViaAnnulusInsideShapeUnion,
 } from "../geometry/brep-point-containment"
 import {
@@ -101,6 +102,7 @@ const isBrepCopperPour = (
 const getCopperPourPairContexts = (
   input: ViaStitchSolverInput,
   options: ResolvedViaStitchSolverOptions,
+  stack: readonly LayerRef[],
 ): CopperPourPairContext[] => {
   const sourceNetsById = new Map(
     input.circuitJson
@@ -125,22 +127,22 @@ const getCopperPourPairContexts = (
     poursBySourceNetId.set(element.source_net_id, sourceNetPours)
   }
 
-  const [fromLayer, toLayer] = options.layers
   const contexts: CopperPourPairContext[] = []
-  for (const [sourceNetId, sourceNetPours] of poursBySourceNetId) {
-    const fromLayerPours = sourceNetPours.filter(
-      (copperPour) => String(copperPour.layer) === String(fromLayer),
-    )
-    const toLayerPours = sourceNetPours.filter(
-      (copperPour) => String(copperPour.layer) === String(toLayer),
-    )
-    if (fromLayerPours.length === 0 || toLayerPours.length === 0) continue
-    contexts.push({
-      sourceNetId,
-      sourceNet: sourceNetsById.get(sourceNetId),
-      fromLayerPours,
-      toLayerPours,
-    })
+  const eligible = input.options?.layers ?? stack
+  for (const [sourceNetId, pours] of poursBySourceNetId) {
+    const groups = eligible
+      .map((layer) => pours.filter((pour) => pour.layer === layer))
+      .filter((group) => group.length)
+    for (const [index, fromLayerPours] of groups.entries()) {
+      for (const toLayerPours of groups.slice(index + 1)) {
+        contexts.push({
+          sourceNetId,
+          sourceNet: sourceNetsById.get(sourceNetId),
+          fromLayerPours,
+          toLayerPours,
+        })
+      }
+    }
   }
 
   return contexts
@@ -169,10 +171,9 @@ const isTooCloseToOccupiedVia = ({
 }) =>
   occupiedVias.some(
     (occupiedVia) =>
-      Math.hypot(
-        center.x - occupiedVia.center.x,
-        center.y - occupiedVia.center.y,
-      ) < Math.max(minimumViaSeparation, radius + occupiedVia.radius),
+      (center.x - occupiedVia.center.x) ** 2 +
+        (center.y - occupiedVia.center.y) ** 2 <
+      Math.max(minimumViaSeparation, radius + occupiedVia.radius) ** 2,
   )
 
 const getGridCoordinates = ({
@@ -205,6 +206,8 @@ export class ViaStitchSolver extends BaseSolver {
   private readonly pcbVias: ViaStitchPcbVia[] = []
   private readonly occupiedVias: OccupiedVia[] = []
   private readonly existingPcbViaIds = new Set<string>()
+  private readonly stack: readonly LayerRef[]
+  private readonly pours: PcbCopperPourBRep[]
   private readonly stitchingObstacles
   private nextCopperPourPairIndex = 0
   private nextViaId = 0
@@ -212,10 +215,31 @@ export class ViaStitchSolver extends BaseSolver {
   constructor(private readonly input: ViaStitchSolverInput) {
     super()
     this.options = resolveOptions(input.options)
-    this.copperPourPairContexts = getCopperPourPairContexts(input, this.options)
+    const board = input.circuitJson.find(
+      (element) => element.type === "pcb_board",
+    )
+    // The requested pair selects pours. Drilling still spans the physical board.
+    this.stack = board
+      ? [
+          "top",
+          ...Array.from(
+            { length: (board.num_layers ?? 2) - 2 },
+            (_, i) => `inner${i + 1}` as LayerRef,
+          ),
+          "bottom",
+        ]
+      : this.options.layers
+    this.pours = input.circuitJson
+      .filter(isBrepCopperPour)
+      .filter((pour) => this.stack.includes(pour.layer))
+    this.copperPourPairContexts = getCopperPourPairContexts(
+      input,
+      this.options,
+      this.stack,
+    )
     this.stitchingObstacles = getStitchingObstacles(
       input.circuitJson,
-      this.options.layers,
+      this.stack,
     )
     const fallbackViaRadius = this.options.viaOuterDiameter / 2
 
@@ -259,7 +283,9 @@ export class ViaStitchSolver extends BaseSolver {
   }
 
   private processCopperPourPair(context: CopperPourPairContext): void {
-    const [fromLayer, toLayer] = this.options.layers
+    const foreignCopper = this.pours.filter(
+      (pour) => pour.source_net_id !== context.sourceNetId,
+    )
     const fromLayerShapes = context.fromLayerPours.map(
       (copperPour) => copperPour.brep_shape,
     )
@@ -303,9 +329,12 @@ export class ViaStitchSolver extends BaseSolver {
       for (const x of xCoordinates) {
         const center = { x, y }
         if (
+          foreignCopper.some((pour) =>
+            intersectsCopper(center, requiredObstacleRadius, pour.brep_shape),
+          ) ||
           isTooCloseToOccupiedVia({
             center,
-            radius: viaRadius,
+            radius: requiredObstacleRadius,
             occupiedVias: this.occupiedVias,
             minimumViaSeparation: this.options.minimumViaSeparation,
           }) ||
@@ -340,9 +369,9 @@ export class ViaStitchSolver extends BaseSolver {
           y,
           hole_diameter: this.options.viaHoleDiameter,
           outer_diameter: this.options.viaOuterDiameter,
-          layers: [fromLayer, toLayer],
-          from_layer: fromLayer,
-          to_layer: toLayer,
+          layers: [...this.stack],
+          from_layer: this.stack[0],
+          to_layer: this.stack.at(-1),
           source_net_id: context.sourceNetId,
           subcircuit_id: referencePour.subcircuit_id,
           pcb_group_id: referencePour.pcb_group_id,

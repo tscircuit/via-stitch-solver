@@ -27,9 +27,17 @@ interface PolygonObstacle {
   points: Point[]
 }
 
-type StitchingObstacle = CircleObstacle | RectObstacle | PolygonObstacle
+interface TraceObstacle {
+  kind: "trace"
+  start: Point
+  end: Point
+  halfWidth: number
+}
 
-const layerMatches = (layer: LayerRef, layers: readonly [LayerRef, LayerRef]) =>
+type StitchingObstacle =
+  TraceObstacle | CircleObstacle | RectObstacle | PolygonObstacle
+
+const layerMatches = (layer: LayerRef, layers: readonly LayerRef[]) =>
   layers.some((candidateLayer) => String(candidateLayer) === String(layer))
 
 const componentToObstacle = (
@@ -137,7 +145,11 @@ const holeToObstacle = (hole: PcbHole): StitchingObstacle => {
   }
 }
 
-const getDistanceToSegment = (point: Point, start: Point, end: Point) => {
+export const getDistanceToSegment = (
+  point: Point,
+  start: Point,
+  end: Point,
+) => {
   const segmentX = end.x - start.x
   const segmentY = end.y - start.y
   const squaredLength = segmentX ** 2 + segmentY ** 2
@@ -182,6 +194,12 @@ const doesCircleIntersectObstacle = (
   radius: number,
   obstacle: StitchingObstacle,
 ) => {
+  if (obstacle.kind === "trace") {
+    return (
+      getDistanceToSegment(center, obstacle.start, obstacle.end) <
+      radius + obstacle.halfWidth
+    )
+  }
   if (obstacle.kind === "circle") {
     return (
       Math.hypot(center.x - obstacle.center.x, center.y - obstacle.center.y) <
@@ -215,9 +233,26 @@ const doesCircleIntersectObstacle = (
 
 export const getStitchingObstacles = (
   circuitJson: AnyCircuitElement[],
-  layers: readonly [LayerRef, LayerRef],
+  layers: readonly LayerRef[],
 ): StitchingObstacle[] =>
-  circuitJson.flatMap((element) => {
+  circuitJson.flatMap<StitchingObstacle>((element) => {
+    if (element.type === "pcb_trace") {
+      const segments: TraceObstacle[] = []
+      for (const [index, point] of element.route.entries()) {
+        if (point.route_type !== "wire" || !layerMatches(point.layer, layers))
+          continue
+        const previous = element.route[index - 1]
+        if (previous?.route_type === "wire" && previous.layer === point.layer) {
+          segments.push({
+            kind: "trace",
+            start: previous,
+            end: point,
+            halfWidth: Math.max(previous.width, point.width) / 2,
+          })
+        }
+      }
+      return segments
+    }
     if (
       element.type === "pcb_component" &&
       layerMatches(element.layer, layers)
