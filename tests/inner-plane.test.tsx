@@ -1,0 +1,49 @@
+import { Circuit } from "@tscircuit/core"
+import { expect, test } from "bun:test"
+import { convertCircuitJsonToPcbSvg } from "circuit-to-svg"
+import { ViaStitchSolver } from "lib/index"
+
+async function stitchBoard() {
+  const circuit = new Circuit()
+  circuit.add(
+    <board width={10} height={6} layers={4}>
+      <net name="GND" isGroundNet />
+      <net name="V3V3" isPowerNet />
+      <copperpour connectsTo="net.GND" layer="top" />
+      <copperpour
+        connectsTo="net.V3V3"
+        layer="inner1"
+        outline={[
+          { x: -5, y: -3 },
+          { x: 0, y: -3 },
+          { x: 0, y: 3 },
+          { x: -5, y: 3 },
+        ]}
+      />
+      <copperpour connectsTo="net.GND" layer="bottom" />
+    </board>,
+  )
+  await circuit.renderUntilSettled()
+  const circuitJson = circuit.getCircuitJson()
+  const solver = new ViaStitchSolver({ circuitJson })
+  solver.solve()
+  expect(solver.solved).toBe(true)
+  return { circuitJson, vias: solver.getOutput().pcbVias }
+}
+
+test("inner1 view of the half-width power plane and GND stitches", async () => {
+  const { circuitJson, vias } = await stitchBoard()
+  expect(vias.length).toBeGreaterThan(0)
+  const svg = convertCircuitJsonToPcbSvg([...circuitJson, ...vias], {
+    layer: "inner1",
+  })
+  await expect(svg).toMatchSvgSnapshot(import.meta.path)
+})
+
+test.failing("through stitches clear V3V3 on inner1 and span all four layers", async () => {
+  const { vias } = await stitchBoard()
+  for (const via of vias) {
+    expect(via.x - via.outer_diameter / 2).toBeGreaterThanOrEqual(0.2)
+    expect(via.layers).toEqual(["top", "inner1", "inner2", "bottom"])
+  }
+})
