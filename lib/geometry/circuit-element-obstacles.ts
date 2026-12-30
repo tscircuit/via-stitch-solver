@@ -1,6 +1,8 @@
 import type {
   AnyCircuitElement,
   LayerRef,
+  SourceNet,
+  SourceTrace,
   PcbComponent,
   PcbHole,
   PcbPlatedHole,
@@ -27,9 +29,18 @@ interface PolygonObstacle {
   points: Point[]
 }
 
-type StitchingObstacle = CircleObstacle | RectObstacle | PolygonObstacle
+interface TraceObstacle {
+  kind: "trace"
+  sourceNetId?: string
+  start: Point
+  end: Point
+  halfWidth: number
+}
 
-const layerMatches = (layer: LayerRef, layers: readonly [LayerRef, LayerRef]) =>
+type StitchingObstacle =
+  TraceObstacle | CircleObstacle | RectObstacle | PolygonObstacle
+
+const layerMatches = (layer: LayerRef, layers: readonly LayerRef[]) =>
   layers.some((candidateLayer) => String(candidateLayer) === String(layer))
 
 const componentToObstacle = (
@@ -137,7 +148,10 @@ const holeToObstacle = (hole: PcbHole): StitchingObstacle => {
   }
 }
 
-const getDistanceToSegment = (point: Point, start: Point, end: Point) => {
+export const getDistanceToSegment = (
+  point: Point,
+  { start, end }: { start: Point; end: Point },
+) => {
   const segmentX = end.x - start.x
   const segmentY = end.y - start.y
   const squaredLength = segmentX ** 2 + segmentY ** 2
@@ -178,10 +192,12 @@ const isPointInPolygon = (point: Point, polygon: Point[]) => {
 }
 
 const doesCircleIntersectObstacle = (
-  center: Point,
-  radius: number,
+  { center, radius }: { center: Point; radius: number },
   obstacle: StitchingObstacle,
 ) => {
+  if (obstacle.kind === "trace") {
+    return getDistanceToSegment(center, obstacle) < radius + obstacle.halfWidth
+  }
   if (obstacle.kind === "circle") {
     return (
       Math.hypot(center.x - obstacle.center.x, center.y - obstacle.center.y) <
@@ -192,11 +208,10 @@ const doesCircleIntersectObstacle = (
     if (isPointInPolygon(center, obstacle.points)) return true
     return obstacle.points.some((point, pointIndex) =>
       Boolean(
-        getDistanceToSegment(
-          center,
-          point,
-          obstacle.points[(pointIndex + 1) % obstacle.points.length]!,
-        ) < radius,
+        getDistanceToSegment(center, {
+          start: point,
+          end: obstacle.points[(pointIndex + 1) % obstacle.points.length]!,
+        }) < radius,
       ),
     )
   }
@@ -215,9 +230,53 @@ const doesCircleIntersectObstacle = (
 
 export const getStitchingObstacles = (
   circuitJson: AnyCircuitElement[],
-  layers: readonly [LayerRef, LayerRef],
-): StitchingObstacle[] =>
-  circuitJson.flatMap((element) => {
+  layers: readonly LayerRef[],
+): StitchingObstacle[] => {
+  // Only unambiguous source traces can share copper with a stitch.
+  const traceNets = new Map<
+    SourceTrace["source_trace_id"],
+    SourceNet["source_net_id"]
+  >()
+  for (const element of circuitJson) {
+    if (element.type !== "source_trace") continue
+    const ids = element.connected_source_net_ids
+    if (ids?.length === 1) traceNets.set(element.source_trace_id, ids[0]!)
+  }
+  return circuitJson.flatMap<StitchingObstacle>((element) => {
+    if (element.type === "pcb_trace") {
+      const sourceNetId = element.source_trace_id
+        ? traceNets.get(element.source_trace_id)
+        : undefined
+      const segments: TraceObstacle[] = []
+      for (let i = 1; i < element.route.length; i++) {
+        const start = element.route[i - 1]!
+        const end = element.route[i]!
+        if (
+          start.route_type === "through_pad" ||
+          end.route_type === "through_pad"
+        )
+          continue
+
+        // A trace enters a via on from_layer and leaves on to_layer.
+        // A via has no wire width, so use the adjoining wire's width.
+        const layer = start.route_type === "via" ? start.to_layer : start.layer
+        const endLayer = end.route_type === "via" ? end.from_layer : end.layer
+        if (layer !== endLayer || !layerMatches(layer, layers)) continue
+        const width = Math.max(
+          start.route_type === "wire" ? start.width : 0,
+          end.route_type === "wire" ? end.width : 0,
+        )
+        if (width === 0) continue
+        segments.push({
+          kind: "trace",
+          sourceNetId,
+          start,
+          end,
+          halfWidth: width / 2,
+        })
+      }
+      return segments
+    }
     if (
       element.type === "pcb_component" &&
       layerMatches(element.layer, layers)
@@ -237,6 +296,7 @@ export const getStitchingObstacles = (
     if (element.type === "pcb_hole") return [holeToObstacle(element)]
     return []
   })
+}
 
 export const doesViaIntersectStitchingObstacle = ({
   center,
@@ -248,5 +308,5 @@ export const doesViaIntersectStitchingObstacle = ({
   obstacles: StitchingObstacle[]
 }) =>
   obstacles.some((obstacle) =>
-    doesCircleIntersectObstacle(center, radius, obstacle),
+    doesCircleIntersectObstacle({ center, radius }, obstacle),
   )

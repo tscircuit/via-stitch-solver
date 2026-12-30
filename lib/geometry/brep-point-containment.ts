@@ -1,8 +1,12 @@
+import { getDistanceToSegment } from "./circuit-element-obstacles"
 import type { BRepShape, Point } from "circuit-json"
 
 const POINT_EPSILON = 1e-8
 
-const isPointOnSegment = (point: Point, start: Point, end: Point) => {
+const isPointOnSegment = (
+  point: Point,
+  { start, end }: { start: Point; end: Point },
+) => {
   const cross =
     (point.y - start.y) * (end.x - start.x) -
     (point.x - start.x) * (end.y - start.y)
@@ -29,7 +33,8 @@ const isPointInRing = (
   ) {
     const current = ring.vertices[currentIndex]!
     const previous = ring.vertices[previousIndex]!
-    if (isPointOnSegment(point, previous, current)) return true
+    if (previous.x === current.x && previous.y === current.y) continue
+    if (isPointOnSegment(point, { start: previous, end: current })) return true
 
     const crossesRay =
       current.y > point.y !== previous.y > point.y &&
@@ -61,6 +66,11 @@ export const getShapeUnionBounds = (shapes: BRepShape[]) => {
   }
 }
 
+const unitCircle = Array.from({ length: 32 }, (_, i) => {
+  const angle = (i / 32) * Math.PI * 2
+  return { x: Math.cos(angle), y: Math.sin(angle) }
+})
+
 export const isViaAnnulusInsideShapeUnion = ({
   center,
   radius,
@@ -70,15 +80,33 @@ export const isViaAnnulusInsideShapeUnion = ({
   radius: number
   shapes: BRepShape[]
 }) => {
-  const samplePoints: Point[] = [center]
-  for (let sampleIndex = 0; sampleIndex < 32; sampleIndex++) {
-    const angle = (sampleIndex / 32) * Math.PI * 2
-    samplePoints.push({
-      x: center.x + Math.cos(angle) * radius,
-      y: center.y + Math.sin(angle) * radius,
-    })
-  }
-  return samplePoints.every((samplePoint) =>
-    isPointInShapeUnion(samplePoint, shapes),
+  if (!isPointInShapeUnion(center, shapes)) return false
+  return unitCircle.every(({ x, y }) =>
+    isPointInShapeUnion(
+      { x: center.x + x * radius, y: center.y + y * radius },
+      shapes,
+    ),
   )
 }
+
+// A disk can overlap a thin copper sliver even when its center and all
+// sampled points on its circumference are outside. Check every edge.
+type ClearanceDisk = { center: Point; radius: number }
+
+const touchesRing = (
+  { center, radius }: ClearanceDisk,
+  { vertices }: BRepShape["outer_ring"],
+) =>
+  vertices.some(
+    (start, i) =>
+      getDistanceToSegment(center, {
+        start,
+        end: vertices[(i + 1) % vertices.length]!,
+      }) <
+      radius - POINT_EPSILON,
+  )
+
+export const intersectsCopper = (disk: ClearanceDisk, shape: BRepShape) =>
+  isPointInShape(disk.center, shape) ||
+  touchesRing(disk, shape.outer_ring) ||
+  shape.inner_rings.some((ring) => touchesRing(disk, ring))

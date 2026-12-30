@@ -9,7 +9,7 @@ import type {
 export interface ViaStitchSolverOptions {
   /** Process only copper pours connected to these source nets. */
   sourceNetIds?: Array<SourceNet["source_net_id"]>
-  /** Layers whose same-net copper overlap should be stitched. */
+  /** Restrict stitching to this pour pair. Through vias still span the board. */
   layers?: readonly [LayerRef, LayerRef]
   /** Centre-to-centre spacing of the via grid in millimetres. Defaults to 1 mm. */
   viaStitchPitch?: number
@@ -17,7 +17,7 @@ export interface ViaStitchSolverOptions {
   viaOuterDiameter?: number
   /** Copper required beyond the via annulus on both stitched layers. */
   pourEdgeClearance?: number
-  /** Clearance from component bounds, pads, plated holes, and board holes. */
+  /** Clearance from foreign pours, traces, vias, components, pads and holes. */
   obstacleClearance?: number
   /** Minimum centre distance from existing or newly-created vias. */
   minimumViaSeparation?: number
