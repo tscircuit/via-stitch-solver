@@ -1,7 +1,6 @@
 # @tscircuit/via-stitch-solver
 
-Adds standard via stitching between existing same-net copper pours on two PCB
-layers.
+Adds standard via stitching between pairs of same-net BRep copper pours on a PCB.
 
 The solver does not create or reshape copper pours. It:
 
@@ -10,8 +9,9 @@ The solver does not create or reshape copper pours. It:
 2. Builds a deterministic via grid over their shared bounds.
 3. Keeps a candidate only when the complete via annulus and requested edge
    clearance fit inside copper on both layers.
-4. Avoids component bounds, pads, plated holes, board holes, existing routing
-   vias, explicit vias, and newly-created stitching vias.
+4. Checks each traversed layer for foreign copper pours (BRep, rectangular,
+   or polygonal), traces, component bounds, pads, holes and other vias. A wire
+   can share copper if its source trace identifies exactly one matching net.
 5. Emits `pcb_via` elements connected to the stitched net.
 
 This is the usual copper-pour stitching operation used for top and bottom GND
@@ -46,6 +46,13 @@ solver.solve()
 const { pcbVias } = solver.getOutput()
 const stitchedCircuitJson = [...circuitJson, ...pcbVias]
 ```
+
+Pass one board's Circuit JSON per solve. Include its `pcb_board` so the
+solver can derive the through-via span from `num_layers`. By default it
+considers all same-net pairs on that board. The optional `layers` pair
+restricts which pours are stitched while the drill still crosses every layer.
+Mixed layer counts in a single solve raise an error. Without a board record,
+the solver uses the selected pair or defaults to top and bottom.
 
 By default the grid is aligned to board-world `(0, 0)`. Set `gridOrigin` when a
 different grid alignment is needed. Generated vias are tented by default.

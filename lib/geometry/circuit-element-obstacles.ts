@@ -1,6 +1,8 @@
 import type {
   AnyCircuitElement,
   LayerRef,
+  SourceNet,
+  SourceTrace,
   PcbComponent,
   PcbHole,
   PcbPlatedHole,
@@ -148,8 +150,7 @@ const holeToObstacle = (hole: PcbHole): StitchingObstacle => {
 
 export const getDistanceToSegment = (
   point: Point,
-  start: Point,
-  end: Point,
+  { start, end }: { start: Point; end: Point },
 ) => {
   const segmentX = end.x - start.x
   const segmentY = end.y - start.y
@@ -191,15 +192,11 @@ const isPointInPolygon = (point: Point, polygon: Point[]) => {
 }
 
 const doesCircleIntersectObstacle = (
-  center: Point,
-  radius: number,
+  { center, radius }: { center: Point; radius: number },
   obstacle: StitchingObstacle,
 ) => {
   if (obstacle.kind === "trace") {
-    return (
-      getDistanceToSegment(center, obstacle.start, obstacle.end) <
-      radius + obstacle.halfWidth
-    )
+    return getDistanceToSegment(center, obstacle) < radius + obstacle.halfWidth
   }
   if (obstacle.kind === "circle") {
     return (
@@ -211,11 +208,10 @@ const doesCircleIntersectObstacle = (
     if (isPointInPolygon(center, obstacle.points)) return true
     return obstacle.points.some((point, pointIndex) =>
       Boolean(
-        getDistanceToSegment(
-          center,
-          point,
-          obstacle.points[(pointIndex + 1) % obstacle.points.length]!,
-        ) < radius,
+        getDistanceToSegment(center, {
+          start: point,
+          end: obstacle.points[(pointIndex + 1) % obstacle.points.length]!,
+        }) < radius,
       ),
     )
   }
@@ -237,7 +233,10 @@ export const getStitchingObstacles = (
   layers: readonly LayerRef[],
 ): StitchingObstacle[] => {
   // Only unambiguous source traces can share copper with a stitch.
-  const traceNets = new Map<string, string>()
+  const traceNets = new Map<
+    SourceTrace["source_trace_id"],
+    SourceNet["source_net_id"]
+  >()
   for (const element of circuitJson) {
     if (element.type !== "source_trace") continue
     const ids = element.connected_source_net_ids
@@ -296,5 +295,5 @@ export const doesViaIntersectStitchingObstacle = ({
   obstacles: StitchingObstacle[]
 }) =>
   obstacles.some((obstacle) =>
-    doesCircleIntersectObstacle(center, radius, obstacle),
+    doesCircleIntersectObstacle({ center, radius }, obstacle),
   )

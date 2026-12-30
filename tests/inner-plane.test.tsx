@@ -1,3 +1,4 @@
+import type { AnyCircuitElement } from "circuit-json"
 import { Circuit } from "@tscircuit/core"
 import { expect, test } from "bun:test"
 import { convertCircuitJsonToPcbSvg } from "circuit-to-svg"
@@ -86,6 +87,35 @@ test("a selected inner pair still clears a trace on inner4 of a six-layer board"
   }
 })
 
+const crossingSites = (
+  circuitJson: AnyCircuitElement[],
+  connectedSourceNetIds: string[],
+) => {
+  const solver = new ViaStitchSolver({
+    circuitJson: [
+      ...circuitJson,
+      {
+        type: "source_trace",
+        source_trace_id: "crossing",
+        connected_source_port_ids: [],
+        connected_source_net_ids: connectedSourceNetIds,
+      },
+      {
+        type: "pcb_trace",
+        pcb_trace_id: "crossing",
+        source_trace_id: "crossing",
+        route: [
+          { route_type: "wire", layer: "inner2", x: 2, y: -3, width: 0.2 },
+          { route_type: "wire", layer: "inner2", x: 2, y: 3, width: 0.2 },
+        ],
+      },
+    ],
+  })
+  solver.solve()
+  expect(solver.solved).toBe(true)
+  return solver.getOutput().pcbVias.filter((via) => via.x === 2)
+}
+
 test("only traces on the stitching net allow a via at the crossing", async () => {
   const { circuitJson, vias } = await stitchBoard()
   const ground = vias[0]!.source_net_id
@@ -94,36 +124,62 @@ test("only traces on the stitching net allow a via at the crossing", async () =>
   )
   if (power?.type !== "source_net") throw new Error("Missing V3V3 fixture net")
 
-  const crossingSites = (connected_source_net_ids: string[]) => {
+  const original = vias.filter((via) => via.x === 2)
+  expect(original.length).toBeGreaterThan(0)
+  expect(crossingSites(circuitJson, [ground])).toEqual(original)
+  expect(crossingSites(circuitJson, [power.source_net_id])).toHaveLength(0)
+  expect(crossingSites(circuitJson, [])).toHaveLength(0)
+  expect(
+    crossingSites(circuitJson, [ground, power.source_net_id]),
+  ).toHaveLength(0)
+})
+
+test("rectangular and polygonal power planes block the same sites as BRep copper", async () => {
+  const { circuitJson, vias } = await stitchBoard()
+  const plane = circuitJson.find(
+    (element) =>
+      element.type === "pcb_copper_pour" && element.layer === "inner1",
+  )
+  if (plane?.type !== "pcb_copper_pour" || plane.shape !== "brep")
+    throw new Error("Missing inner1 plane")
+  const { brep_shape, ...base } = plane
+  const candidates = [
+    {
+      ...base,
+      shape: "rect" as const,
+      center: { x: -2.5, y: 0 },
+      width: 5,
+      height: 6,
+    },
+    {
+      ...base,
+      shape: "polygon" as const,
+      points: brep_shape.outer_ring.vertices,
+    },
+  ]
+  for (const candidate of candidates) {
     const solver = new ViaStitchSolver({
-      circuitJson: [
-        ...circuitJson,
-        {
-          type: "source_trace",
-          source_trace_id: "crossing",
-          connected_source_port_ids: [],
-          connected_source_net_ids,
-        },
-        {
-          type: "pcb_trace",
-          pcb_trace_id: "crossing",
-          source_trace_id: "crossing",
-          route: [
-            { route_type: "wire", layer: "inner2", x: 2, y: -3, width: 0.2 },
-            { route_type: "wire", layer: "inner2", x: 2, y: 3, width: 0.2 },
-          ],
-        },
-      ],
+      circuitJson: circuitJson.map((element) =>
+        element === plane ? candidate : element,
+      ),
     })
     solver.solve()
     expect(solver.solved).toBe(true)
-    return solver.getOutput().pcbVias.filter((via) => via.x === 2)
+    expect(solver.getOutput().pcbVias).toEqual(vias)
   }
+})
 
-  const original = vias.filter((via) => via.x === 2)
-  expect(original.length).toBeGreaterThan(0)
-  expect(crossingSites([ground])).toEqual(original)
-  expect(crossingSites([power.source_net_id])).toHaveLength(0)
-  expect(crossingSites([])).toHaveLength(0)
-  expect(crossingSites([ground, power.source_net_id])).toHaveLength(0)
+test("mixed layer counts require a board-scoped input", async () => {
+  const { circuitJson } = await stitchBoard()
+  const board = circuitJson.find((element) => element.type === "pcb_board")
+  if (!board) throw new Error("Missing board")
+  expect(
+    () =>
+      new ViaStitchSolver({
+        circuitJson: [
+          { ...board, pcb_board_id: "other", num_layers: 2 },
+          ...circuitJson,
+        ],
+      }),
+  ).toThrow("one board at a time")
 })

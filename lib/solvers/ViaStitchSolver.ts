@@ -1,6 +1,8 @@
 import { BaseSolver } from "@tscircuit/solver-utils"
 import type {
   LayerRef,
+  BRepShape,
+  PcbCopperPour,
   PcbCopperPourBRep,
   PcbTrace,
   PcbVia,
@@ -99,11 +101,41 @@ const isBrepCopperPour = (
 ): element is PcbCopperPourBRep =>
   element.type === "pcb_copper_pour" && element.shape === "brep"
 
-const getCopperPourPairContexts = (
-  input: ViaStitchSolverInput,
-  options: ResolvedViaStitchSolverOptions,
-  stack: readonly LayerRef[],
-): CopperPourPairContext[] => {
+const getObstacleShape = (pour: PcbCopperPour): BRepShape => {
+  if (pour.shape === "brep") return pour.brep_shape
+  if (pour.shape === "polygon")
+    return { outer_ring: { vertices: pour.points }, inner_rings: [] }
+  const {
+    center: { x, y },
+    width,
+    height,
+  } = pour
+  const left = x - width / 2
+  const right = x + width / 2
+  const bottom = y - height / 2
+  const top = y + height / 2
+  return {
+    outer_ring: {
+      vertices: [
+        { x: left, y: bottom },
+        { x: right, y: bottom },
+        { x: right, y: top },
+        { x: left, y: top },
+      ],
+    },
+    inner_rings: [],
+  }
+}
+
+const getCopperPourPairContexts = ({
+  input,
+  options,
+  stack,
+}: {
+  input: ViaStitchSolverInput
+  options: ResolvedViaStitchSolverOptions
+  stack: readonly LayerRef[]
+}): CopperPourPairContext[] => {
   const sourceNetsById = new Map(
     input.circuitJson
       .filter((element): element is SourceNet => element.type === "source_net")
@@ -207,7 +239,7 @@ export class ViaStitchSolver extends BaseSolver {
   private readonly occupiedVias: OccupiedVia[] = []
   private readonly existingPcbViaIds = new Set<string>()
   private readonly stack: readonly LayerRef[]
-  private readonly pours: PcbCopperPourBRep[]
+  private readonly pours: PcbCopperPour[]
   private readonly stitchingObstacles
   private nextCopperPourPairIndex = 0
   private nextViaId = 0
@@ -218,6 +250,17 @@ export class ViaStitchSolver extends BaseSolver {
     const board = input.circuitJson.find(
       (element) => element.type === "pcb_board",
     )
+    if (
+      input.circuitJson.some(
+        (element) =>
+          element.type === "pcb_board" &&
+          (element.num_layers ?? 2) !== (board?.num_layers ?? 2),
+      )
+    ) {
+      throw new Error(
+        "Pass one board at a time when stitching boards with different layer counts",
+      )
+    }
     // The requested pair selects pours. Drilling still spans the physical board.
     this.stack = board
       ? [
@@ -230,13 +273,16 @@ export class ViaStitchSolver extends BaseSolver {
         ]
       : this.options.layers
     this.pours = input.circuitJson
-      .filter(isBrepCopperPour)
+      .filter(
+        (element): element is PcbCopperPour =>
+          element.type === "pcb_copper_pour",
+      )
       .filter((pour) => this.stack.includes(pour.layer))
-    this.copperPourPairContexts = getCopperPourPairContexts(
+    this.copperPourPairContexts = getCopperPourPairContexts({
       input,
-      this.options,
-      this.stack,
-    )
+      options: this.options,
+      stack: this.stack,
+    })
     this.stitchingObstacles = getStitchingObstacles(
       input.circuitJson,
       this.stack,
@@ -288,9 +334,9 @@ export class ViaStitchSolver extends BaseSolver {
         obstacle.kind !== "trace" ||
         obstacle.sourceNetId !== context.sourceNetId,
     )
-    const foreignCopper = this.pours.filter(
-      (pour) => pour.source_net_id !== context.sourceNetId,
-    )
+    const foreignCopper = this.pours
+      .filter((pour) => pour.source_net_id !== context.sourceNetId)
+      .map(getObstacleShape)
     const fromLayerShapes = context.fromLayerPours.map(
       (copperPour) => copperPour.brep_shape,
     )
@@ -334,8 +380,8 @@ export class ViaStitchSolver extends BaseSolver {
       for (const x of xCoordinates) {
         const center = { x, y }
         if (
-          foreignCopper.some((pour) =>
-            intersectsCopper(center, requiredObstacleRadius, pour.brep_shape),
+          foreignCopper.some((shape) =>
+            intersectsCopper({ center, radius: requiredObstacleRadius }, shape),
           ) ||
           isTooCloseToOccupiedVia({
             center,

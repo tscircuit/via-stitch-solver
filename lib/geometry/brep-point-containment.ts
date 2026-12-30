@@ -3,7 +3,10 @@ import type { BRepShape, Point } from "circuit-json"
 
 const POINT_EPSILON = 1e-8
 
-const isPointOnSegment = (point: Point, start: Point, end: Point) => {
+const isPointOnSegment = (
+  point: Point,
+  { start, end }: { start: Point; end: Point },
+) => {
   const cross =
     (point.y - start.y) * (end.x - start.x) -
     (point.x - start.x) * (end.y - start.y)
@@ -31,7 +34,7 @@ const isPointInRing = (
     const current = ring.vertices[currentIndex]!
     const previous = ring.vertices[previousIndex]!
     if (previous.x === current.x && previous.y === current.y) continue
-    if (isPointOnSegment(point, previous, current)) return true
+    if (isPointOnSegment(point, { start: previous, end: current })) return true
 
     const crossesRay =
       current.y > point.y !== previous.y > point.y &&
@@ -88,21 +91,22 @@ export const isViaAnnulusInsideShapeUnion = ({
 
 // A disk can overlap a thin copper sliver even when its center and all
 // sampled points on its circumference are outside. Check every edge.
-export const intersectsCopper = (
-  center: Point,
-  radius: number,
-  shape: BRepShape,
-) => {
-  if (isPointInShape(center, shape)) return true
-  const touchesRing = ({ vertices }: BRepShape["outer_ring"]) =>
-    vertices.some(
-      (start, i) =>
-        getDistanceToSegment(
-          center,
-          start,
-          vertices[(i + 1) % vertices.length]!,
-        ) <
-        radius - POINT_EPSILON,
-    )
-  return touchesRing(shape.outer_ring) || shape.inner_rings.some(touchesRing)
-}
+type ClearanceDisk = { center: Point; radius: number }
+
+const touchesRing = (
+  { center, radius }: ClearanceDisk,
+  { vertices }: BRepShape["outer_ring"],
+) =>
+  vertices.some(
+    (start, i) =>
+      getDistanceToSegment(center, {
+        start,
+        end: vertices[(i + 1) % vertices.length]!,
+      }) <
+      radius - POINT_EPSILON,
+  )
+
+export const intersectsCopper = (disk: ClearanceDisk, shape: BRepShape) =>
+  isPointInShape(disk.center, shape) ||
+  touchesRing(disk, shape.outer_ring) ||
+  shape.inner_rings.some((ring) => touchesRing(disk, ring))
