@@ -29,6 +29,7 @@ interface PolygonObstacle {
 
 interface TraceObstacle {
   kind: "trace"
+  sourceNetId?: string
   start: Point
   end: Point
   halfWidth: number
@@ -234,9 +235,19 @@ const doesCircleIntersectObstacle = (
 export const getStitchingObstacles = (
   circuitJson: AnyCircuitElement[],
   layers: readonly LayerRef[],
-): StitchingObstacle[] =>
-  circuitJson.flatMap<StitchingObstacle>((element) => {
+): StitchingObstacle[] => {
+  // Only unambiguous source traces can share copper with a stitch.
+  const traceNets = new Map<string, string>()
+  for (const element of circuitJson) {
+    if (element.type !== "source_trace") continue
+    const ids = element.connected_source_net_ids
+    if (ids?.length === 1) traceNets.set(element.source_trace_id, ids[0]!)
+  }
+  return circuitJson.flatMap<StitchingObstacle>((element) => {
     if (element.type === "pcb_trace") {
+      const sourceNetId = element.source_trace_id
+        ? traceNets.get(element.source_trace_id)
+        : undefined
       const segments: TraceObstacle[] = []
       for (const [index, point] of element.route.entries()) {
         if (point.route_type !== "wire" || !layerMatches(point.layer, layers))
@@ -245,6 +256,7 @@ export const getStitchingObstacles = (
         if (previous?.route_type === "wire" && previous.layer === point.layer) {
           segments.push({
             kind: "trace",
+            sourceNetId,
             start: previous,
             end: point,
             halfWidth: Math.max(previous.width, point.width) / 2,
@@ -272,6 +284,7 @@ export const getStitchingObstacles = (
     if (element.type === "pcb_hole") return [holeToObstacle(element)]
     return []
   })
+}
 
 export const doesViaIntersectStitchingObstacle = ({
   center,

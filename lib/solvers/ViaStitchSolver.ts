@@ -283,6 +283,11 @@ export class ViaStitchSolver extends BaseSolver {
   }
 
   private processCopperPourPair(context: CopperPourPairContext): void {
+    const obstacles = this.stitchingObstacles.filter(
+      (obstacle) =>
+        obstacle.kind !== "trace" ||
+        obstacle.sourceNetId !== context.sourceNetId,
+    )
     const foreignCopper = this.pours.filter(
       (pour) => pour.source_net_id !== context.sourceNetId,
     )
@@ -341,7 +346,7 @@ export class ViaStitchSolver extends BaseSolver {
           doesViaIntersectStitchingObstacle({
             center,
             radius: requiredObstacleRadius,
-            obstacles: this.stitchingObstacles,
+            obstacles,
           }) ||
           !isViaAnnulusInsideShapeUnion({
             center,

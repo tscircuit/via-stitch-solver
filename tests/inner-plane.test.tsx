@@ -85,3 +85,45 @@ test("a selected inner pair still clears a trace on inner4 of a six-layer board"
     expect(via.x).toBeGreaterThan(0)
   }
 })
+
+test("only traces on the stitching net allow a via at the crossing", async () => {
+  const { circuitJson, vias } = await stitchBoard()
+  const ground = vias[0]!.source_net_id
+  const power = circuitJson.find(
+    (e) => e.type === "source_net" && e.name === "V3V3",
+  )
+  if (power?.type !== "source_net") throw new Error("Missing V3V3 fixture net")
+
+  const crossingSites = (connected_source_net_ids: string[]) => {
+    const solver = new ViaStitchSolver({
+      circuitJson: [
+        ...circuitJson,
+        {
+          type: "source_trace",
+          source_trace_id: "crossing",
+          connected_source_port_ids: [],
+          connected_source_net_ids,
+        },
+        {
+          type: "pcb_trace",
+          pcb_trace_id: "crossing",
+          source_trace_id: "crossing",
+          route: [
+            { route_type: "wire", layer: "inner2", x: 2, y: -3, width: 0.2 },
+            { route_type: "wire", layer: "inner2", x: 2, y: 3, width: 0.2 },
+          ],
+        },
+      ],
+    })
+    solver.solve()
+    expect(solver.solved).toBe(true)
+    return solver.getOutput().pcbVias.filter((via) => via.x === 2)
+  }
+
+  const original = vias.filter((via) => via.x === 2)
+  expect(original.length).toBeGreaterThan(0)
+  expect(crossingSites([ground])).toEqual(original)
+  expect(crossingSites([power.source_net_id])).toHaveLength(0)
+  expect(crossingSites([])).toHaveLength(0)
+  expect(crossingSites([ground, power.source_net_id])).toHaveLength(0)
+})
